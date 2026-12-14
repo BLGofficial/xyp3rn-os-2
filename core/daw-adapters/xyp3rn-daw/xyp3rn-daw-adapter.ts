@@ -398,6 +398,8 @@ export class Xyp3rnDawAdapter implements DawAdapter {
   readonly #sessions = new Map<string, Session>();
   /** Fetched once per connect: the tables are static per DAW build. */
   #tables: Xyp3rnPluginTables | null = null;
+  /** `engine.version`; null for builds without it, which the version manager keeps observe-only. */
+  #hello: { readonly version: string; readonly protocol: number } | null = null;
 
   constructor(options: Xyp3rnDawAdapterOptions = {}) {
     this.#port = options.port ?? XYP3RN_DEFAULT_PORT;
@@ -413,6 +415,7 @@ export class Xyp3rnDawAdapter implements DawAdapter {
       isSimulated: false,
       minSupportedHostVersion: '0.1.0',
       maxTestedHostVersion: '0.99.0',
+      minApiVersion: 1,
       transportKind: 'socket_ipc',
       capabilities: XYP3RN_CAPABILITIES,
     };
@@ -429,8 +432,8 @@ export class Xyp3rnDawAdapter implements DawAdapter {
       hostKind: 'xyp3rn_daw',
       hostName: 'XYP3RN DAW',
       edition: 'open source',
-      version: 'unknown', // chisle: the control channel reports no version
-      apiVersion: 'control-jsonl-1',
+      version: this.#hello?.version ?? 'unknown',
+      apiVersion: this.#hello ? String(this.#hello.protocol) : 'unknown',
       processId: null,
       transportKind: 'socket_ipc',
       reachable,
@@ -448,6 +451,10 @@ export class Xyp3rnDawAdapter implements DawAdapter {
     return mapXyp3rnInspect(sessionId, this.#provenance(instance, `engine.inspect on 127.0.0.1:${this.#port}`), raw, this.#tables);
   }
 
+  async #readVersion(): Promise<void> {
+    this.#hello = await this.#client.call<{ version: string; protocol: number }>('engine.version', {}, this.#timeoutMs).catch(() => null);
+  }
+
   #session(sessionId: string): Session {
     const s = this.#sessions.get(sessionId);
     if (!s) throw new DawBrainError('DAW_SESSION_NOT_FOUND', `XYP3RN DAW session not found: "${sessionId}"`);
@@ -457,6 +464,7 @@ export class Xyp3rnDawAdapter implements DawAdapter {
   async discover(): Promise<readonly DawInstance[]> {
     try {
       await this.#client.open(750);
+      await this.#readVersion();
       return [this.#instance(true)];
     } catch {
       return [];
@@ -465,6 +473,7 @@ export class Xyp3rnDawAdapter implements DawAdapter {
 
   async connect(): Promise<{ instance: DawInstance; connection: DawConnection; initialSnapshot: DawStateSnapshot }> {
     await this.#client.open();
+    await this.#readVersion();
     const instance = this.#instance(true);
     const sessionId = `xyp-sess-${randomUUID().slice(0, 8)}`;
     const connectionId = `xyp-conn-${randomUUID().slice(0, 8)}`;
