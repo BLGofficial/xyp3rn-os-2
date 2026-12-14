@@ -48,6 +48,7 @@ const startFakeDaw = async () => {
         let reply: Record<string, unknown>;
         if (req.method === 'engine.inspect') reply = { ok: true, result: state };
         else if (req.method === 'engine.plugins') reply = { ok: true, result: TABLES };
+        else if (req.method === 'engine.version') reply = { ok: true, result: { version: '0.1.1', protocol: 1 } };
         else if (req.method === 'engine.execute') {
           executed.push(req.params);
           const { command, params } = req.params;
@@ -103,8 +104,9 @@ describe('XYP3RN DAW adapter', () => {
     const daw = await startFakeDaw();
     cleanup.push(daw.close);
     const adapter = new Xyp3rnDawAdapter({ port: daw.port });
-    const { initialSnapshot: snap, connection } = await adapter.connect();
+    const { initialSnapshot: snap, connection, instance } = await adapter.connect();
     cleanup.push(() => adapter.disconnect(connection.connectionId)); // popped first: client closes before server
+    expect(instance).toMatchObject({ version: '0.1.1', apiVersion: '1' });
     expect(snap.transport.tempo.bpm).toBe(126);
     expect(snap.transport.songPositionBeats).toBe(2); // 192 ticks / 96 PPQ
     const mixer = snap.mixerChannels.status === 'available' ? snap.mixerChannels.value : [];
