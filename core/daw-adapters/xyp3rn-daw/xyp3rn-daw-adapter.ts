@@ -53,7 +53,7 @@ export const XYP3RN_CAPABILITIES: readonly DawCapability[] = [
   cap('daw.mixer.fader_pan_mute', 'daw_command_execution', 'execute', 'SUPPORTED', true, 'mixer.set: volume 0–2 linear (1 = 0 dB), pan −1..1'),
   cap('daw.plugin.bypass', 'daw_command_execution', 'execute', 'SUPPORTED', true, 'mixer.effect enabled flag'),
   cap('daw.project.save', 'daw_command_execution', 'execute', 'SUPPORTED', false, 'file.save; a never-saved project needs params.path'),
-  cap('daw.plugin.param_write', 'daw_command_execution', 'execute', 'UNSUPPORTED', false, 'inspect exposes raw param values without names; not mapped'),
+  cap('daw.plugin.param_write', 'daw_command_execution', 'execute', 'SUPPORTED', true, 'mixer.effect param/value; needs a DAW build with engine.plugins'),
   cap('daw.audio.pcm_tap', 'audio_analysis', 'analyze', 'UNSUPPORTED', false, 'control channel carries no audio'),
 ];
 
@@ -61,8 +61,14 @@ const KIND_TO_CAPABILITY: Partial<Record<DawCommand['kind'], string>> = {
   'transport.control': 'daw.transport.control',
   'mixer.volume_pan_mute': 'daw.mixer.fader_pan_mute',
   'plugin.bypass': 'daw.plugin.bypass',
+  'plugin.param_write': 'daw.plugin.param_write',
   'project.save': 'daw.project.save',
 };
+
+/** `engine.plugins`: each plugin kind's parameter table, in the order of its `params` values. */
+export type Xyp3rnPluginTables = Readonly<
+  Record<string, ReadonlyArray<{ id: string; name: string; min: number; max: number; default: number; choices: readonly string[] }>>
+>;
 
 // ─── Wire client ───────────────────────────────────────────────────────────
 
@@ -204,7 +210,14 @@ const ok = <T>(value: T): DawAvailability<T> => ({ status: 'available', value })
 const mixerId = (i: number): string => `xyp3rn:mixer:${i}`;
 const fxId = (insert: number, slot: number): string => `xyp3rn:fx:${insert}:${slot}`;
 
-export const mapXyp3rnInspect = (sessionId: string, provenance: DawObservationProvenance, raw: Xyp3rnInspect): DawStateSnapshot => {
+const norm = (v: number, min: number, max: number): number => (max > min ? (v - min) / (max - min) : 0);
+
+export const mapXyp3rnInspect = (
+  sessionId: string,
+  provenance: DawObservationProvenance,
+  raw: Xyp3rnInspect,
+  tables: Xyp3rnPluginTables | null = null,
+): DawStateSnapshot => {
   const p = raw.project;
   const beats = (tick: number): number => tick / XYP3RN_PPQ;
   const plugins: DawPluginInstance[] = [];
@@ -221,7 +234,26 @@ export const mapXyp3rnInspect = (sessionId: string, provenance: DawObservationPr
       mixLevel: fx.mix,
       editionCompatible: 'verified',
       parameterCount: fx.plugin.params?.length ?? 0,
-      parameters: { status: 'unavailable', reason: 'engine.inspect gives raw parameter values without names' },
+      parameters: (() => {
+        const table = tables?.[fx.plugin.kind];
+        if (!table) return { status: 'unavailable' as const, reason: tables ? `no parameter table for "${fx.plugin.kind}"` : 'DAW build lacks engine.plugins' };
+        return ok(
+          table.map((d, index) => {
+            const v = fx.plugin.params?.[index] ?? d.default;
+            return {
+              index,
+              id: d.id,
+              name: d.name,
+              valueNormalized: norm(v, d.min, d.max),
+              displayValue: d.choices.length ? (d.choices[Math.round(v)] ?? String(v)) : String(Number(v.toFixed(3))),
+              defaultNormalized: norm(d.default, d.min, d.max),
+              unit: null,
+              readable: true,
+              writable: true,
+            };
+          }),
+        );
+      })(),
     }));
     plugins.push(...slots);
     const meter = raw.meters?.[i];
@@ -364,6 +396,8 @@ export class Xyp3rnDawAdapter implements DawAdapter {
   readonly #timeoutMs: number;
   readonly #port: number;
   readonly #sessions = new Map<string, Session>();
+  /** Fetched once per connect: the tables are static per DAW build. */
+  #tables: Xyp3rnPluginTables | null = null;
 
   constructor(options: Xyp3rnDawAdapterOptions = {}) {
     this.#port = options.port ?? XYP3RN_DEFAULT_PORT;
@@ -411,7 +445,7 @@ export class Xyp3rnDawAdapter implements DawAdapter {
 
   async #inspect(sessionId: string, instance: DawInstance): Promise<DawStateSnapshot> {
     const raw = await this.#client.call<Xyp3rnInspect>('engine.inspect', {}, this.#timeoutMs);
-    return mapXyp3rnInspect(sessionId, this.#provenance(instance, `engine.inspect on 127.0.0.1:${this.#port}`), raw);
+    return mapXyp3rnInspect(sessionId, this.#provenance(instance, `engine.inspect on 127.0.0.1:${this.#port}`), raw, this.#tables);
   }
 
   #session(sessionId: string): Session {
@@ -434,6 +468,8 @@ export class Xyp3rnDawAdapter implements DawAdapter {
     const instance = this.#instance(true);
     const sessionId = `xyp-sess-${randomUUID().slice(0, 8)}`;
     const connectionId = `xyp-conn-${randomUUID().slice(0, 8)}`;
+    // Older DAW builds answer "unknown method": parameters then stay unavailable and writes are refused.
+    this.#tables = await this.#client.call<Xyp3rnPluginTables>('engine.plugins', {}, this.#timeoutMs).catch(() => null);
     const initialSnapshot = await this.#inspect(sessionId, instance);
     this.#sessions.set(sessionId, { connectionId, instance, lastSnapshot: initialSnapshot, listeners: new Set() });
     const now = new Date().toISOString();
@@ -521,7 +557,26 @@ export class Xyp3rnDawAdapter implements DawAdapter {
       if (typeof command.params.bypassed !== 'boolean') return { valid: false, capabilitySupported: true, reason: 'params.bypassed must be boolean' };
       return { valid: true, capabilitySupported: true, reason: 'effect slot', normalizedBeforeState: { pluginId: fx.id, bypassed: fx.bypassed } };
     }
+    if (command.kind === 'plugin.param_write') {
+      const fx = snap.plugins.status === 'available' ? snap.plugins.value.find((p) => p.id === command.targetRef) : undefined;
+      if (!fx) return { valid: false, capabilitySupported: true, reason: `Effect slot not found: "${command.targetRef}"` };
+      if (fx.parameters.status !== 'available') return { valid: false, capabilitySupported: true, reason: `Parameters unavailable: ${fx.parameters.reason}` };
+      const { paramId, paramIndex, valueNormalized } = command.params;
+      const param = fx.parameters.value.find((d) => d.id === paramId || d.index === paramIndex);
+      if (!param) return { valid: false, capabilitySupported: true, reason: `No parameter ${JSON.stringify(paramId ?? paramIndex)} on ${fx.name}; have: ${fx.parameters.value.map((d) => d.id).join(', ')}` };
+      if (typeof valueNormalized !== 'number' || !(valueNormalized >= 0 && valueNormalized <= 1)) {
+        return { valid: false, capabilitySupported: true, reason: 'params.valueNormalized must be a number in 0..1' };
+      }
+      return { valid: true, capabilitySupported: true, reason: 'effect parameter', normalizedBeforeState: { pluginId: fx.id, paramId: param.id, paramIndex: param.index, valueNormalized: param.valueNormalized, displayValue: param.displayValue } };
+    }
     return { valid: true, capabilitySupported: true, reason: 'project save', normalizedBeforeState: { targetRef: command.targetRef } };
+  }
+
+  /** The table row of the parameter a `plugin.param_write` addresses. */
+  #paramDesc(command: DawCommand, before: Readonly<Record<string, unknown>>): Xyp3rnPluginTables[string][number] | undefined {
+    const snap = this.#sessions.get(command.sessionId)?.lastSnapshot;
+    const kind = snap?.plugins.status === 'available' ? snap.plugins.value.find((x) => x.id === command.targetRef)?.name : undefined;
+    return kind ? this.#tables?.[kind]?.find((x) => x.id === before.paramId) : undefined;
   }
 
   /** The DAW command calls (`engine.execute`) one OS command turns into. */
@@ -557,6 +612,12 @@ export class Xyp3rnDawAdapter implements DawAdapter {
     }
     if (command.kind === 'plugin.bypass') {
       return [{ command: 'mixer.effect', params: { insert: ids[2], slot: ids[3], enabled: !p.bypassed } }];
+    }
+    if (command.kind === 'plugin.param_write') {
+      const d = this.#paramDesc(command, before);
+      if (!d) return [];
+      const raw = d.min + (p.valueNormalized as number) * (d.max - d.min);
+      return [{ command: 'mixer.effect', params: { insert: ids[2], slot: ids[3], param: d.id, value: d.choices.length ? Math.round(raw) : raw } }];
     }
     return [{ command: 'file.save', params: typeof p.path === 'string' ? { path: p.path } : {} }];
   }
@@ -612,6 +673,12 @@ export class Xyp3rnDawAdapter implements DawAdapter {
           (sent.solo === undefined || readback.soloed === sent.solo)
         : command.kind === 'plugin.bypass'
           ? readback.bypassed === command.params.bypassed
+          : command.kind === 'plugin.param_write'
+            ? (() => {
+                // Compare with what was sent: a stepped parameter snaps to the nearest choice.
+                const d = this.#paramDesc(command, before);
+                return d !== undefined && close(readback.valueNormalized, norm(sent.value as number, d.min, d.max));
+              })()
           : command.kind === 'transport.control'
             ? typeof command.params.bpm === 'number' && close(readback.bpm, command.params.bpm)
             : false);
