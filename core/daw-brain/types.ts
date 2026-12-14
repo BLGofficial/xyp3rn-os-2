@@ -1,7 +1,7 @@
 import type { AgentClass } from '../contracts/taxonomy.ts';
 import type { DawToolCategory, DawPermissionTier } from '../tool-registry/daw-tool-contracts.ts';
 
-export type DawHostKind = 'simulated' | 'fl_studio' | 'reaper' | 'generic_daw';
+export type DawHostKind = 'simulated' | 'fl_studio' | 'reaper' | 'xyp3rn_daw' | 'generic_daw';
 
 export type DawCapabilitySupportLevel =
   | 'SUPPORTED'
@@ -153,7 +153,7 @@ export type DawTransport = {
 export type DawProject = {
   readonly projectId: string;
   readonly name: string;
-  readonly format: '.flp' | '.rpp' | '.sim' | 'unknown';
+  readonly format: '.flp' | '.rpp' | '.loopproj' | '.sim' | 'unknown';
   readonly projectPath: string | null;
   readonly savedSha256: string | null;
   readonly lastSavedAt: string | null;

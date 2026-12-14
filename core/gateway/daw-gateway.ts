@@ -5,6 +5,7 @@ import { FlStudio2025Adapter } from '../daw-adapters/fl-studio-2025/fl-studio-ad
 import { DefaultFlStudioHostProbe } from '../daw-adapters/fl-studio-2025/host-probe.ts';
 import { ReaperAdapter } from '../daw-adapters/reaper/reaper-adapter.ts';
 import { DefaultReaperHostProbe } from '../daw-adapters/reaper/host-probe.ts';
+import { Xyp3rnDawAdapter } from '../daw-adapters/xyp3rn-daw/xyp3rn-daw-adapter.ts';
 import type { FlHostEnvironment } from '../daw-adapters/fl-studio-2025/types.ts';
 import type { ReaperHostEnvironment } from '../daw-adapters/reaper/types.ts';
 import { DAW_AGENT_CATALOG } from '../daw-brain/agents/daw-agent-catalog.ts';
@@ -214,6 +215,7 @@ export class DawGatewayController {
     } else if (options.registerDefaultAdapters !== false) {
       this.core.registerAdapter(new FlStudio2025Adapter());
       this.core.registerAdapter(new ReaperAdapter());
+      this.core.registerAdapter(new Xyp3rnDawAdapter());
     }
   }
 
