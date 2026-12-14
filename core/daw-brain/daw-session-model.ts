@@ -226,7 +226,11 @@ export class DawSessionModel {
   }
 
   markStale(sessionId: string, reason = 'observation expired or connection degraded'): DawSession {
-    const prev = this.requireSession(sessionId);
+    // Raw read: requireSession → getSession → evaluateFreshness would call back into markStale.
+    const prev = this.#sessions.get(sessionId);
+    if (!prev) {
+      throw new DawBrainError('DAW_SESSION_NOT_FOUND', `DAW session not found: "${sessionId}"`);
+    }
     const staleCached = prev.cached
       ? {
           ...prev.cached,

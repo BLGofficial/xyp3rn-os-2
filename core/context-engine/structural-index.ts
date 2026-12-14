@@ -328,8 +328,10 @@ export class Os3StructuralIndex {
     const maxScans = options.maxBodyScans ?? 1_500;
     const candidates = scored.slice(0, maxScans);
 
+    // Nodes are built only for the returned slice: toStructuralNode resolves backlinks by
+    // scanning the whole index, so building one per candidate made a search O(candidates x index).
     const results: {
-      readonly node: StructuralEntityNode;
+      readonly entry: IndexEntryRecord;
       readonly score: number;
       readonly excerpt: string;
       readonly matchReasons: readonly string[];
@@ -364,23 +366,21 @@ export class Os3StructuralIndex {
 
       const excerpt = extractRelevantExcerpt(bodyText || cand.entry.title, terms, 260);
       results.push({
-        node: this.toStructuralNode(cand.entry),
+        entry: cand.entry,
         score: Number((totalScore * statusBoost).toFixed(4)),
         excerpt,
         matchReasons: [...new Set(reasons)],
       });
     }
 
+    const ts = (e: IndexEntryRecord): number =>
+      typeof e.frontmatter.updated_at === 'string' ? Date.parse(e.frontmatter.updated_at) : e.mtimeMs;
     if (options.sortBy === 'recency') {
-      results.sort((a, b) => {
-        const tsB = b.node.updatedAt ? Date.parse(b.node.updatedAt) : b.node.mtimeMs;
-        const tsA = a.node.updatedAt ? Date.parse(a.node.updatedAt) : a.node.mtimeMs;
-        return tsB - tsA || b.score - a.score;
-      });
+      results.sort((a, b) => ts(b.entry) - ts(a.entry) || b.score - a.score);
     } else {
-      results.sort((a, b) => b.score - a.score || a.node.vaultPath.localeCompare(b.node.vaultPath));
+      results.sort((a, b) => b.score - a.score || a.entry.vaultPath.localeCompare(b.entry.vaultPath));
     }
-    return results.slice(0, limit);
+    return results.slice(0, limit).map(({ entry, ...rest }) => ({ node: this.toStructuralNode(entry), ...rest }));
   }
 
   /**
