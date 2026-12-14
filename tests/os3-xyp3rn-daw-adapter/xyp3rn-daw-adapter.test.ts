@@ -23,6 +23,15 @@ const demo = (): Xyp3rnInspect => ({
   file: { path: null, dirty: false },
 });
 
+// From crates/project/src/plugins.rs (LIMITER), as `engine.plugins` serialises it.
+const TABLES = {
+  limiter: [
+    { id: 'gain', name: 'Gain (dB)', min: 0, max: 24, default: 0, choices: [] },
+    { id: 'ceiling', name: 'Ceiling (dB)', min: -24, max: 0, default: -0.3, choices: [] },
+    { id: 'release', name: 'Release (ms)', min: 1, max: 1000, default: 100, choices: [] },
+  ],
+};
+
 /** A stand-in for `loopcraft --control <port>`: same framing, same reply shape. */
 const startFakeDaw = async () => {
   const state = demo();
@@ -38,6 +47,7 @@ const startFakeDaw = async () => {
         buf = buf.slice(nl + 1);
         let reply: Record<string, unknown>;
         if (req.method === 'engine.inspect') reply = { ok: true, result: state };
+        else if (req.method === 'engine.plugins') reply = { ok: true, result: TABLES };
         else if (req.method === 'engine.execute') {
           executed.push(req.params);
           const { command, params } = req.params;
@@ -46,6 +56,11 @@ const startFakeDaw = async () => {
             if (params.volume !== undefined) ins.volume = params.volume;
             if (params.muted !== undefined) ins.muted = params.muted;
             reply = { ok: true, result: null };
+          } else if (command === 'mixer.effect' && typeof params.param === 'string') {
+            const fx = state.project.mixer[params.insert]?.effects[params.slot] as { plugin: { params: number[] } } | undefined;
+            const i = TABLES.limiter.findIndex((d) => d.id === params.param);
+            if (fx && i >= 0) fx.plugin.params[i] = params.value;
+            reply = fx && i >= 0 ? { ok: true, result: null } : { ok: false, error: 'no such slot/param' };
           } else reply = { ok: false, error: `unknown command '${command}'` };
         } else reply = { ok: false, error: `unknown method '${req.method}'` };
         sock.write(`${JSON.stringify({ ...reply, id: req.id })}\n`);
@@ -107,5 +122,27 @@ describe('XYP3RN DAW adapter', () => {
     const refused = await adapter.execute(cmd(snap.sessionId, { kind: 'track.create_delete', capabilityId: 'daw.track.create_delete' }), snap);
     expect(refused).toMatchObject({ ok: false, status: 'unsupported' });
     expect(daw.executed).toHaveLength(1);
+  });
+
+  it('names effect params from engine.plugins and writes one by readback-verified mixer.effect', async () => {
+    const daw = await startFakeDaw();
+    cleanup.push(daw.close);
+    const adapter = new Xyp3rnDawAdapter({ port: daw.port });
+    const { initialSnapshot: snap, connection } = await adapter.connect();
+    cleanup.push(() => adapter.disconnect(connection.connectionId));
+
+    const limiter = snap.plugins.status === 'available' ? snap.plugins.value[0] : undefined;
+    const params = limiter?.parameters.status === 'available' ? limiter.parameters.value : [];
+    expect(params.map((d) => d.name)).toEqual(['Gain (dB)', 'Ceiling (dB)', 'Release (ms)']);
+    expect(params[0]?.valueNormalized).toBeCloseTo(3 / 24); // inspect value 3 on a 0..24 range
+
+    const write = cmd(snap.sessionId, { kind: 'plugin.param_write', capabilityId: 'daw.plugin.param_write', targetRef: 'xyp3rn:fx:0:0' });
+    const res = await adapter.execute({ ...write, params: { paramId: 'gain', valueNormalized: 0.5 } }, snap);
+    expect(res).toMatchObject({ ok: true, verifiedByReadback: true, afterState: { paramId: 'gain', valueNormalized: 0.5 } });
+    expect(daw.executed.at(-1)).toEqual({ command: 'mixer.effect', params: { insert: 0, slot: 0, param: 'gain', value: 12 } });
+
+    const bad = await adapter.execute({ ...write, params: { paramId: 'drive', valueNormalized: 0.5 } }, snap);
+    expect(bad).toMatchObject({ ok: false, status: 'failed' });
+    expect(bad.error?.message).toContain('have: gain, ceiling, release');
   });
 });
