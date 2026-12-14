@@ -140,7 +140,7 @@ export class DawConnectionManager {
       project: {
         projectId: `proj-${normalizedConn.sessionId}`,
         name: projectName,
-        format: instance.hostKind === 'fl_studio' ? '.flp' : instance.hostKind === 'reaper' ? '.rpp' : '.sim',
+        format: instance.hostKind === 'fl_studio' ? '.flp' : instance.hostKind === 'reaper' ? '.rpp' : instance.hostKind === 'xyp3rn_daw' ? '.loopproj' : '.sim',
         projectPath: options.projectPath ?? null,
         savedSha256: null,
         lastSavedAt: null,
